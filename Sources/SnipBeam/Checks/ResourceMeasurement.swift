@@ -21,15 +21,15 @@ enum ResourceMeasurement {
     // Opt-in diagnostic only; no sampling timer runs in normal use.
     static func measure(_ label: String, renderer: FrameRenderer? = nil) async throws {
         try await Task.sleep(for: .seconds(1))
-        let beforeFrames = await renderer?.statistics().presented ?? 0
+        let beforeFrames = await renderer?.statistics().completedRenders ?? 0
         let before = try usage()
         let start = ProcessInfo.processInfo.systemUptime
         try await Task.sleep(for: .seconds(5))
         let end = ProcessInfo.processInfo.systemUptime
         let after = try usage()
-        let afterFrames = await renderer?.statistics().presented ?? 0
+        let afterFrames = await renderer?.statistics().completedRenders ?? 0
         let cpuSeconds = after.cpuSeconds - before.cpuSeconds
-        print(String(format: "PROFILE %@: CPU %.2f%% of one core, footprint %.1f MiB, %.1f presentations/s",
+        print(String(format: "PROFILE %@: CPU %.2f%% of one core, footprint %.1f MiB, %.1f completed renders/s",
                      label, cpuSeconds / (end - start) * 100, Double(after.footprint) / 1_048_576,
                      Double(afterFrames - beforeFrames) / (end - start)))
     }

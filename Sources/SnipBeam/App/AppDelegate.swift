@@ -4,14 +4,14 @@ import ScreenCaptureKit
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private(set) var menuBar: MenuBarController?
-    private(set) var preview: PreviewWindowController?
+    private(set) var preview: PreviewWindowController? { didSet { updateMenu() } }
     private(set) var hiddenApps: HiddenAppsWindowController?
     private var selection: SelectionWindowController?
     private let capture = ScreenCaptureManager()
     let preferences: UserDefaults
     // The smoke check holds startup here to exercise cancellation deterministically.
     var beforeCaptureStart: (() async -> Void)?
-    private(set) var state: CaptureState = .idle { didSet { updateMenu() } }
+    private(set) var state: CaptureState = .idle { didSet { updateMenu(); watchShareableApps() } }
     private var showsCursor: Bool {
         didSet {
             preferences.set(showsCursor, forKey: "showsCursor")
@@ -26,7 +26,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
     private var hiddenAppBundleIDs: Set<String>
-    private var needsHiddenAppsUpdate = false
+    private var discovery: Task<Void, Never>?
+    private var appListObserver: NSKeyValueObservation?
     private(set) var busy = false { didSet { updateMenu() } }
     private var operation: Task<Void, Never>?
     private var generation = 0
@@ -56,9 +57,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                      NSWorkspace.sessionDidResignActiveNotification] {
             NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(sessionBecameInactive), name: name, object: nil)
         }
-        for name in [NSWorkspace.willLaunchApplicationNotification, NSWorkspace.didLaunchApplicationNotification,
-                     NSWorkspace.didTerminateApplicationNotification] {
-            NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(applicationsChanged(_:)), name: name, object: nil)
+        appListObserver = NSWorkspace.shared.observe(\.runningApplications) { [weak self] _, _ in
+            Task { @MainActor in self?.reloadVisibleApps() }
         }
         if CaptureCheckSettings.requested {
             Task { await CaptureSmokeTest.run(appDelegate: self) }
@@ -106,7 +106,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.activate(ignoringOtherApps: true)
             await beforeCaptureStart?()
             try Task.checkCancellation()
-            // Discover after opening the preview so our process is present in the exclusion list.
             try await capture.start(region: region, renderer: renderer, showsCursor: showsCursor,
                                     hiddenAppBundleIDs: hiddenAppBundleIDs)
             try Task.checkCancellation()
@@ -144,7 +143,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let self, !self.busy, !self.state.isSelecting else { return }
                 if hidden { self.hiddenAppBundleIDs.insert(id) } else { self.hiddenAppBundleIDs.remove(id) }
                 self.preferences.set(self.hiddenAppBundleIDs.sorted(), forKey: "hiddenAppBundleIDs")
-                self.requestHiddenAppsUpdate()
+                guard case .capturing(let region) = self.state else { return }
+                self.capture.suspendFrameDelivery()
+                self.perform {
+                    try await self.capture.pause()
+                    try await self.capture.resume(region: region, hiddenAppBundleIDs: self.hiddenAppBundleIDs)
+                }
             }
             hiddenApps = controller
         }
@@ -153,19 +157,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    @objc private func applicationsChanged(_ notification: Notification) {
-        if let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-           let id = app.bundleIdentifier,
-           id == ScreenCaptureManager.dockBundleID || hiddenAppBundleIDs.contains(id) {
-            requestHiddenAppsUpdate(app)
-        }
+    private func reloadVisibleApps() {
+        guard hiddenApps?.window?.isVisible == true else { return }
         hiddenApps?.reloadApplications(hiddenBundleIDs: hiddenAppBundleIDs, enabled: !busy && !state.isSelecting)
     }
 
-    private func requestHiddenAppsUpdate(_ application: NSRunningApplication? = nil) {
-        capture.suspendFrameDelivery(for: application)
-        needsHiddenAppsUpdate = true
-        if !busy { perform {} }
+    private func watchShareableApps() {
+        discovery?.cancel()
+        discovery = nil
+        guard case .capturing(let region) = state else { return }
+        // Agents can open their first shareable window long after launch, without a workspace notification.
+        discovery = Task {
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                guard !busy else { continue }
+                let ticket = generation
+                // Discovery failure leaves the last approved set in force; retry on the next pass.
+                guard let content = try? await ScreenCaptureManager.content(),
+                      !Task.isCancelled, !busy, generation == ticket else { continue }
+                do {
+                    if let filter = try capture.changedFilter(region: region, content: content, hiding: hiddenAppBundleIDs) {
+                        perform { try await self.capture.install(filter) }
+                    }
+                } catch { stopCapture(error: error); return }
+            }
+        }
     }
 
     private func stopCapture(error: Error? = nil) {
@@ -193,15 +209,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             do {
                 try Task.checkCancellation()
                 try await work()
-                // Coalesce app launches with user changes, using the same serialized capture operations.
-                while needsHiddenAppsUpdate {
-                    needsHiddenAppsUpdate = false
-                    try Task.checkCancellation()
-                    if let region = state.region {
-                        try await capture.updateHiddenApps(hiddenAppBundleIDs, region: region)
-                        try Task.checkCancellation()
-                    }
-                }
             } catch {
                 if !Task.isCancelled {
                     try? await capture.stop()
@@ -237,8 +244,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func updateMenu() {
-        menuBar?.update(state: state, busy: busy, showsCursor: showsCursor, hidesTitleBar: hidesTitleBar)
-        hiddenApps?.update(hiddenBundleIDs: hiddenAppBundleIDs, enabled: !busy && !state.isSelecting)
+        menuBar?.update(state: state, busy: busy, hasPreview: preview != nil, showsCursor: showsCursor, hidesTitleBar: hidesTitleBar)
+        if hiddenApps?.window?.isVisible == true {
+            hiddenApps?.update(hiddenBundleIDs: hiddenAppBundleIDs, enabled: !busy && !state.isSelecting)
+        }
     }
 
     private func showError(_ error: Error) {

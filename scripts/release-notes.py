@@ -80,4 +80,6 @@ if __name__ == "__main__":
                 output.write(f"publish=true\ntag={release['tag']}\ntitle={release['title']}\nnotes_file={notes_file}\n")
             else:
                 output.write("publish=false\n")
+                if re.fullmatch(r"update-[0-9a-f]{40}", args.base):
+                    output.write(f"tag={args.base}\n")
     print(release["title"] + "\n\n" + release["notes"] if release else "This commit has already been released.")

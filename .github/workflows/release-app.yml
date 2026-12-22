@@ -3,7 +3,6 @@ name: Publish Update
 on:
   push:
     branches: [main]
-    paths-ignore: ["Casks/**"]
 
 permissions:
   contents: read
@@ -89,22 +88,19 @@ jobs:
 
       # Also runs on retries after the release was published but the cask update failed.
       - name: Update Homebrew cask from the published release
+        if: steps.release.outputs.tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
         run: |
           current_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
           if [[ "$current_sha" != "$GITHUB_SHA" ]]; then
             echo "A newer push will update the cask after its release."
             exit 0
           fi
-          tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq '.tagName')
-          if [[ "$tag" != "update-$GITHUB_SHA" ]]; then
-            echo "This commit has no published release to distribute."
-            exit 0
-          fi
-          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern SnipBeam-macos-arm64.zip \
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern SnipBeam-macos-arm64.zip \
             --dir "$RUNNER_TEMP/homebrew" --clobber
-          python3 -B scripts/update-homebrew-cask.py "$tag" "$RUNNER_TEMP/homebrew/SnipBeam-macos-arm64.zip"
+          python3 -B scripts/update-homebrew-cask.py "$RELEASE_TAG" "$RUNNER_TEMP/homebrew/SnipBeam-macos-arm64.zip"
           ruby -c Casks/snipbeam.rb
           if git diff --quiet -- Casks/snipbeam.rb; then
             exit 0

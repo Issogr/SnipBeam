@@ -78,6 +78,7 @@ class ReleaseNotesTests(unittest.TestCase):
         self.assertEqual(output.read_text(), "publish=false\n")
 
     def test_cask_updates_do_not_become_app_releases(self):
+        previous = self.commit("Previous release")
         base = self.commit("Published app")
         (self.cwd / "Casks").mkdir()
         (self.cwd / "Casks" / "snipbeam.rb").write_text("cask metadata")
@@ -85,6 +86,15 @@ class ReleaseNotesTests(unittest.TestCase):
         self.git("-c", "user.name=Release Test", "-c", "user.email=release@example.invalid",
                  "-c", "commit.gpgsign=false", "commit", "-qm", "Update SnipBeam Homebrew cask")
         self.assertIsNone(self.notes(base=base))
+        # A cask-only push must pick up an unpublished app change in its history.
+        self.assertIn("Published app", self.notes(base=previous)["notes"])
+        tag = "update-" + base
+        self.git("tag", tag, base)
+        output = self.cwd / "outputs"
+        subprocess.run([sys.executable, str(SCRIPT), "--base", tag, "--write"], cwd=self.cwd,
+                       env={**os.environ, "GITHUB_OUTPUT": str(output), "RUNNER_TEMP": str(self.cwd)},
+                       check=True, stdout=subprocess.PIPE)
+        self.assertEqual(output.read_text(), f"publish=false\ntag={tag}\n")
         self.commit("New app feature")
         notes = self.notes(base=base)["notes"]
         self.assertIn("New app feature", notes)

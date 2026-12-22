@@ -68,7 +68,7 @@ The preview shows a fixed desktop area. Move other windows into that area to cha
 | --- | --- |
 | Resize the preview | Scales the image without changing the captured area. |
 | Pause / Resume | Freezes the last frame, then resumes the same region. |
-| Stop Sharing / Close preview | Stops active or paused capture and closes the preview. SnipBeam stays in the menu bar. |
+| Stop Sharing / Close preview | Closes the preview, even while capture is starting or paused. SnipBeam stays in the menu bar. |
 | Show Cursor | Shows or hides the pointer in new frames. |
 | Hide Title Bar | Hides the title and window buttons. Drag the image to move; uncheck to restore controls. |
 | Hidden Apps… | Opens a checkbox list of running apps to exclude. Selections are saved and apply to the current capture; paused captures update when resumed. |
@@ -77,7 +77,7 @@ The preview shows a fixed desktop area. Move other windows into that area to cha
 
 Keep the preview open and unminimized while sharing. Compatibility varies by conferencing app, which may need its own Screen Recording permission.
 
-Hidden apps remain visible and usable on your own screen. In the SnipBeam preview, their windows are omitted so the content behind them stays visible. Saved exclusions are reapplied when an app relaunches; capture freezes while its exclusion is refreshed and stops if the app cannot be excluded safely. Apps that have quit remain in the list so you can uncheck them. SnipBeam's own windows are always excluded.
+Hidden apps remain visible on your screen. The preview shows only windows of identified apps that are not hidden. New apps can take a few seconds to appear; a hidden app stays out even during a relaunch. Uncovered areas have a black background instead of wallpaper. The system menu bar is omitted. If no apps can be included, sharing stops. Hidden Apps includes menu-bar apps with windows and keeps saved selections available after an app quits.
 
 ## Screen Recording permission
 
@@ -148,16 +148,16 @@ For live checks, grant Screen Recording permission to the packaged app and quit 
 python3 -B scripts/live-check.py
 ```
 
-The runner builds the signed app and a separate visual fixture, then checks captured pixels before hiding the fixture, while hidden, and throughout its relaunch. It also tests controls, closing during startup, sandbox restrictions, and cleanup without saving frames or sleeping the Mac. Checks use isolated preferences, so even a timeout cannot change your saved exclusions. Deadlines scale with the number of displays. Test actual sharing in your conferencing app separately.
+The runner hides and relaunches a menu-bar fixture, checks every received frame for its markers during relaunch, and verifies that a newly opened backdrop appears behind it. It also tests Stop Sharing and Close during startup, sandbox restrictions, and cleanup without saving frames or sleeping the Mac. Checks use isolated preferences. Test actual sharing in your conferencing app separately.
 
 To check Dock and app-switcher exclusion on your macOS version, select a region covering the Dock and the screen center. Reveal the Dock, then hold **⌘Tab**: both should remain visible on your desktop but absent from the SnipBeam preview. Repeat after changing Hidden Apps selections and after pausing/resuming capture.
 
-Run `./scripts/measure.sh` for CPU, memory, and frame-delivery measurements. These cover SnipBeam's process, not total WindowServer, GPU, or conferencing costs.
+Run `./scripts/measure.sh` for app CPU, memory, and completed GPU renders per second. A completed render does not prove a frame was displayed or received by a meeting participant.
 
 ### Homebrew releases
 
 - Each release updates `Casks/snipbeam.rb` with the published ZIP's version, build number, URL, and checksum. Build numbers let `brew upgrade` detect every release.
-- The workflow pushes to `main` using `GITHUB_TOKEN` with `contents: write`; repository rules must allow it. Cask-only commits do not trigger app releases or appear in release notes.
+- The workflow pushes to `main` using `GITHUB_TOKEN` with `contents: write`; repository rules must allow it. A cask-only push picks up any unpublished app changes or repairs the cask for the last release. Cask-only commits do not appear in release notes.
 - If the cask update fails, rerun the workflow. Pull its generated commit before your next push.
 
 ### Signing

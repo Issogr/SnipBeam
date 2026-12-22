@@ -9,7 +9,7 @@ import re
 import zipfile
 
 
-def render_cask(tag, archive):
+def render_cask(cask, tag, archive):
     if not re.fullmatch(r"update-[0-9a-f]{40}", tag):
         raise ValueError("Expected a commit-based release tag: update-<40 lowercase hex digits>.")
     with zipfile.ZipFile(archive) as package:
@@ -21,36 +21,13 @@ def render_cask(tag, archive):
     if info["CFBundleIdentifier"] != "com.example.SnipBeam":
         raise ValueError("Archive is not a SnipBeam app.")
     checksum = hashlib.sha256(Path(archive).read_bytes()).hexdigest()
-    return f'''cask "snipbeam" do
-  version "{version},{build}"
-  sha256 "{checksum}"
-
-  url "https://github.com/Issogr/SnipBeam/releases/download/{tag}/SnipBeam-macos-arm64.zip"
-  name "SnipBeam"
-  desc "Share a selected screen region as a window"
-  homepage "https://github.com/Issogr/SnipBeam"
-
-  depends_on arch: :arm64
-  depends_on macos: :sonoma
-
-  app "SnipBeam.app"
-  uninstall quit: "com.example.SnipBeam"
-
-  caveats <<~EOS
-    SnipBeam is ad-hoc signed and not notarized. If macOS blocks it, attempt
-    to open the app, then choose Open Anyway in System Settings > Privacy & Security.
-
-    For a build you trust, you can instead remove only SnipBeam's download quarantine:
-      xattr -dr com.apple.quarantine "#{{appdir}}/SnipBeam.app"
-      open "#{{appdir}}/SnipBeam.app"
-    If xattr reports Permission denied, repeat the xattr command with sudo.
-
-    Screen Recording still requires your approval in System Settings > Privacy & Security.
-    Choose Select Region… to request access. For permission troubleshooting, see:
-      https://github.com/Issogr/SnipBeam#screen-recording-permission
-  EOS
-end
-'''
+    url = f"https://github.com/Issogr/SnipBeam/releases/download/{tag}/SnipBeam-macos-arm64.zip"
+    for field, value in [("version", f"{version},{build}"), ("sha256", checksum), ("url", url)]:
+        cask, count = re.subn(rf'^(  {field} +)"[^"\n]*"(?=[ \t]*(?:#|$))',
+                              rf'\g<1>"{value}"', cask, flags=re.MULTILINE)
+        if count != 1:
+            raise ValueError(f"Expected exactly one {field} field in the cask.")
+    return cask
 
 
 if __name__ == "__main__":
@@ -59,4 +36,4 @@ if __name__ == "__main__":
     parser.add_argument("archive", type=Path)
     args = parser.parse_args()
     cask = Path(__file__).resolve().parent.parent / "Casks" / "snipbeam.rb"
-    cask.write_text(render_cask(args.tag, args.archive), encoding="utf-8")
+    cask.write_text(render_cask(cask.read_text(encoding="utf-8"), args.tag, args.archive), encoding="utf-8")

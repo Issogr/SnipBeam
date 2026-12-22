@@ -11,7 +11,7 @@ final class MenuBarController: NSObject {
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private let selectItem = NSMenuItem(title: "Select Region…", action: #selector(selectRegion), keyEquivalent: "s")
     private let pauseItem = NSMenuItem(title: "Pause", action: #selector(togglePause), keyEquivalent: "p")
-    private let stopItem = NSMenuItem(title: "Stop Sharing", action: #selector(stopSharing), keyEquivalent: "")
+    let stopItem = NSMenuItem(title: "Stop Sharing", action: #selector(stopSharing), keyEquivalent: "")
     private let cursorItem = NSMenuItem(title: "Show Cursor", action: #selector(toggleCursor), keyEquivalent: "")
     private let titleBarItem = NSMenuItem(title: "Hide Title Bar", action: #selector(toggleTitleBar), keyEquivalent: "")
     private let hiddenAppsItem = NSMenuItem(title: "Hidden Apps…", action: #selector(showHiddenApps), keyEquivalent: "")
@@ -44,11 +44,11 @@ final class MenuBarController: NSObject {
         NSApp.mainMenu = mainMenu
     }
 
-    func update(state: CaptureState, busy: Bool, showsCursor: Bool, hidesTitleBar: Bool) {
+    func update(state: CaptureState, busy: Bool, hasPreview: Bool, showsCursor: Bool, hidesTitleBar: Bool) {
         selectItem.isEnabled = !busy && !state.isSelecting
         pauseItem.title = state.isPaused ? "Resume" : "Pause"
         pauseItem.isEnabled = !busy && state.region != nil
-        stopItem.isEnabled = state.region != nil
+        stopItem.isEnabled = hasPreview
         cursorItem.state = showsCursor ? .on : .off
         cursorItem.isEnabled = !busy && !state.isSelecting
         titleBarItem.state = hidesTitleBar ? .on : .off

@@ -22,18 +22,18 @@ final class FrameRenderer: @unchecked Sendable {
     private var texture: (CVMetalTexture, MTLTexture)?
     private var needsDraw = false
     private var receivedFrames = 0
-    private var presentedFrames = 0
+    private var completedRenders = 0
     private var gpuFailures = 0
     private var lastDrawableSize = CGSize.zero
     private var active = true
     private var failureHandler: (@Sendable (String) -> Void)?
     private var reportedFailure = false
-    private var frameCheck: (@Sendable (CVPixelBuffer) -> Bool)?
+    private var frameCheck: (@Sendable (CVPixelBuffer) -> Bool?)?
     private var matchedFrames = 0
     private var latestMatches: Bool?
 
     // Opt-in smoke checks inspect pixels on the capture queue without copying or saving frames.
-    func checkFrames(matching check: (@Sendable (CVPixelBuffer) -> Bool)?) async {
+    func checkFrames(matching check: (@Sendable (CVPixelBuffer) -> Bool?)?) async {
         await withCheckedContinuation { continuation in
             queue.async {
                 self.frameCheck = check
@@ -57,11 +57,11 @@ final class FrameRenderer: @unchecked Sendable {
         }
     }
 
-    func statistics() async -> (received: Int, presented: Int, failures: Int, size: CGSize, drawableSize: CGSize,
+    func statistics() async -> (received: Int, completedRenders: Int, failures: Int, size: CGSize, drawableSize: CGSize,
                                matches: Int, latestMatches: Bool?) {
         await withCheckedContinuation { continuation in
             queue.async {
-                continuation.resume(returning: (self.receivedFrames, self.presentedFrames, self.gpuFailures,
+                continuation.resume(returning: (self.receivedFrames, self.completedRenders, self.gpuFailures,
                     self.latest.map { CGSize(width: CVPixelBufferGetWidth($0), height: CVPixelBufferGetHeight($0)) } ?? .zero,
                     self.lastDrawableSize, self.matchedFrames, self.latestMatches))
             }
@@ -170,7 +170,7 @@ final class FrameRenderer: @unchecked Sendable {
                 if failed {
                     self.gpuFailures += 1
                     self.fail("The GPU could not render the preview. Close the preview and select the region again.")
-                } else { self.presentedFrames += 1 }
+                } else { self.completedRenders += 1 }
                 self.draw()
             }
         }

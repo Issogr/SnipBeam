@@ -6,6 +6,8 @@ import ScreenCaptureKit
 final class ScreenCaptureManager: NSObject, SCStreamDelegate {
     // The Dock process also owns the Command-Tab app switcher.
     static let dockBundleID = "com.apple.dock"
+    // SCStreamConfiguration does not retain its background color.
+    private static let backgroundColor = CGColor(gray: 0, alpha: 1)
 
     // Only pointer equality crosses queues. Retaining the object prevents address reuse before the check.
     private struct StreamIdentity: @unchecked Sendable {
@@ -15,9 +17,7 @@ final class ScreenCaptureManager: NSObject, SCStreamDelegate {
     private var stream: SCStream?
     private var receiver: FrameReceiver?
     private var isRunning = false
-    private var filterRevision = 0
-    private var installedFilterRevision = 0
-    private var pendingApplications: [pid_t: NSRunningApplication] = [:]
+    private var includedProcesses: [pid_t: String] = [:]
     var onError: ((Error) -> Void)?
 
     static func content() async throws -> SCShareableContent {
@@ -27,14 +27,14 @@ final class ScreenCaptureManager: NSObject, SCStreamDelegate {
     func start(region: CaptureRegion,
                 renderer: FrameRenderer, showsCursor: Bool, hiddenAppBundleIDs: Set<String>) async throws {
         guard stream == nil else { throw CaptureError.message("Capture is already running. Close the preview and retry.") }
-        let (filter, revision) = try await refreshedFilter(region: region, bundleIDs: hiddenAppBundleIDs)
+        let content = try await Self.content()
         try Task.checkCancellation()
+        let filter = try contentFilter(region: region, content: content, hiding: hiddenAppBundleIDs)
         let receiver = FrameReceiver(renderer: renderer)
         let stream = try SCStream(filter: filter, configuration: configuration(region, showsCursor: showsCursor), delegate: self)
         try stream.addStreamOutput(receiver, type: .screen, sampleHandlerQueue: renderer.queue)
         self.receiver = receiver
         self.stream = stream
-        installedFilterRevision = revision
         do {
             try await startStream()
         } catch {
@@ -46,7 +46,7 @@ final class ScreenCaptureManager: NSObject, SCStreamDelegate {
     }
 
     func stop() async throws {
-        pendingApplications.removeAll()
+        includedProcesses.removeAll()
         guard let stream else { return }
         self.stream = nil
         receiver?.setEnabled(false)
@@ -71,14 +71,16 @@ final class ScreenCaptureManager: NSObject, SCStreamDelegate {
         guard stream != nil, !isRunning else {
             throw CaptureError.message("The paused stream is no longer available. Select Region again.")
         }
-        try await updateHiddenApps(hiddenAppBundleIDs, region: region)
+        let content = try await Self.content()
+        try Task.checkCancellation()
+        try await install(contentFilter(region: region, content: content, hiding: hiddenAppBundleIDs))
         try await startStream()
     }
 
     private func startStream() async throws {
         try Task.checkCancellation()
         guard let stream else { throw CaptureError.message("Capture has stopped. Select Region again.") }
-        receiver?.setEnabled(installedFilterRevision == filterRevision)
+        receiver?.setEnabled(true)
         do {
             try await stream.startCapture()
             guard self.stream === stream else {
@@ -96,69 +98,50 @@ final class ScreenCaptureManager: NSObject, SCStreamDelegate {
         try await stream.updateConfiguration(configuration(region, showsCursor: showsCursor))
     }
 
-    func updateHiddenApps(_ bundleIDs: Set<String>, region: CaptureRegion) async throws {
+    func install(_ filter: SCContentFilter) async throws {
         guard let stream else { throw CaptureError.message("Capture has stopped. Select Region again.") }
-        suspendFrameDelivery()
-        let wasRunning = isRunning
-        if wasRunning { try await pause() }
-        let (filter, revision) = try await refreshedFilter(region: region, bundleIDs: bundleIDs)
-        try Task.checkCancellation()
-        guard self.stream === stream else { throw CaptureError.message("Capture stopped while updating hidden apps.") }
-        try validate(region)
         try await stream.updateContentFilter(filter)
-        try Task.checkCancellation()
-        installedFilterRevision = revision
-        if wasRunning { try await startStream() }
     }
 
-    func suspendFrameDelivery(for application: NSRunningApplication? = nil) {
-        filterRevision += 1
+    func suspendFrameDelivery() {
         receiver?.setEnabled(false)
-        pendingApplications = pendingApplications.filter { !$0.value.isTerminated }
-        if let application, !application.isTerminated {
-            pendingApplications[application.processIdentifier] = application
+    }
+
+    private func allowedApps(_ content: SCShareableContent, hiding: Set<String>) -> [SCRunningApplication] {
+        content.applications.filter {
+            $0.processID > 0 && $0.processID != ProcessInfo.processInfo.processIdentifier &&
+            !$0.bundleIdentifier.isEmpty && $0.bundleIdentifier != Bundle.main.bundleIdentifier &&
+            $0.bundleIdentifier != Self.dockBundleID && !hiding.contains($0.bundleIdentifier)
         }
     }
 
-    private func refreshedFilter(region: CaptureRegion, bundleIDs: Set<String>) async throws -> (SCContentFilter, Int) {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-        repeat {
-            try Task.checkCancellation()
-            let revision = filterRevision
-            let content = try await Self.content()
-            try Task.checkCancellation()
-            let expected = (NSWorkspace.shared.runningApplications + Array(pendingApplications.values)).filter {
-                !$0.isTerminated && ($0.bundleIdentifier == Self.dockBundleID || bundleIDs.contains($0.bundleIdentifier ?? ""))
-            }
-            if revision == filterRevision && expected.allSatisfy({ app in
-                app.isFinishedLaunching && content.applications.contains { $0.processID == app.processIdentifier }
-            }) {
-                let filter = try contentFilter(region: region, content: content, hiddenAppBundleIDs: bundleIDs)
-                pendingApplications.removeAll()
-                return (filter, revision)
-            }
-            try await Task.sleep(for: .milliseconds(50))
-        } while ContinuousClock.now < deadline
-        throw CaptureError.message("A hidden app could not be excluded safely. Wait for it to finish launching, then select the region again.")
+    func changedFilter(region: CaptureRegion, content: SCShareableContent, hiding: Set<String>) throws -> SCContentFilter? {
+        let apps = allowedApps(content, hiding: hiding)
+        if apps.count == includedProcesses.count,
+           apps.allSatisfy({ includedProcesses[$0.processID] == $0.bundleIdentifier }) { return nil }
+        return try contentFilter(region: region, content: content, apps: apps)
+    }
+
+    func contentFilter(region: CaptureRegion, content: SCShareableContent, hiding: Set<String>) throws -> SCContentFilter {
+        try contentFilter(region: region, content: content, apps: allowedApps(content, hiding: hiding))
     }
 
     private func contentFilter(region: CaptureRegion, content: SCShareableContent,
-                               hiddenAppBundleIDs: Set<String>) throws -> SCContentFilter {
+                               apps: [SCRunningApplication]) throws -> SCContentFilter {
+        try validate(region)
+        guard !apps.isEmpty else {
+            throw CaptureError.message("No identified apps are available to share. Open or unhide an app and select the region again.")
+        }
         guard let display = content.displays.first(where: { $0.displayID == region.display.displayID }),
               display.frame == region.display.frame else {
             throw CaptureError.message("The selected display or region is no longer available. Select Region again.")
         }
-        let ownPID = ProcessInfo.processInfo.processIdentifier
-        guard content.applications.contains(where: { $0.processID == ownPID }) else {
-            throw CaptureError.message("SnipBeam could not exclude its own windows. Quit and reopen the app, then retry.")
-        }
-        let excluded = content.applications.filter {
-            $0.processID == ownPID || $0.bundleIdentifier == Self.dockBundleID || hiddenAppBundleIDs.contains($0.bundleIdentifier)
-        }
-        let filter = SCContentFilter(display: display, excludingApplications: excluded, exceptingWindows: [])
+        // New processes cannot contribute even one frame before their identity is checked.
+        let filter = SCContentFilter(display: display, including: apps, exceptingWindows: [])
         guard CGFloat(filter.pointPixelScale) == region.pixelScale else {
             throw CaptureError.message("The display scale changed. Select Region again.")
         }
+        includedProcesses = Dictionary(apps.map { ($0.processID, $0.bundleIdentifier) }, uniquingKeysWith: { first, _ in first })
         return filter
     }
 
@@ -171,7 +154,7 @@ final class ScreenCaptureManager: NSObject, SCStreamDelegate {
         }
     }
 
-    private func configuration(_ region: CaptureRegion, showsCursor: Bool) throws -> SCStreamConfiguration {
+    func configuration(_ region: CaptureRegion, showsCursor: Bool) throws -> SCStreamConfiguration {
         try validate(region)
         let config = SCStreamConfiguration()
         config.sourceRect = region.rectInDisplayPoints
@@ -179,6 +162,7 @@ final class ScreenCaptureManager: NSObject, SCStreamDelegate {
         config.height = region.pixelHeight
         config.pixelFormat = kCVPixelFormatType_32BGRA
         config.colorSpaceName = CGColorSpace.sRGB
+        config.backgroundColor = Self.backgroundColor
         config.minimumFrameInterval = CMTime(value: 1, timescale: 60)
         config.queueDepth = 3
         config.showsCursor = showsCursor

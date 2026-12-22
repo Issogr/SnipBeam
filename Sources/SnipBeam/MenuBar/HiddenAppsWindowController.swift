@@ -55,14 +55,18 @@ final class HiddenAppsWindowController: NSWindowController {
 
     func reloadApplications(hiddenBundleIDs: Set<String>, enabled: Bool) {
         var apps: [String: String] = [:]
+        let windows = CGWindowListCopyWindowInfo(.excludeDesktopElements, kCGNullWindowID) as? [[String: Any]] ?? []
+        let windowOwners = Set(windows.compactMap { $0[kCGWindowOwnerPID as String] as? pid_t })
+        let excluded = [Bundle.main.bundleIdentifier, ScreenCaptureManager.dockBundleID].compactMap { $0 }
         for app in NSWorkspace.shared.runningApplications {
-            guard app.activationPolicy == .regular,
+            guard let id = app.bundleIdentifier, !excluded.contains(id),
                   app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
-                  let id = app.bundleIdentifier, id != Bundle.main.bundleIdentifier else { continue }
+                  app.activationPolicy == .regular || hiddenBundleIDs.contains(id) ||
+                    (app.activationPolicy == .accessory && windowOwners.contains(app.processIdentifier)) else { continue }
             apps[id] = app.localizedName ?? id
         }
         // Keep saved selections available to uncheck even after an app quits.
-        for id in hiddenBundleIDs where apps[id] == nil {
+        for id in hiddenBundleIDs where apps[id] == nil && !excluded.contains(id) {
             let name = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)?.deletingPathExtension().lastPathComponent ?? id
             apps[id] = "\(name) (not running)"
         }
