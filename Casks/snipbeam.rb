@@ -1,8 +1,8 @@
 cask "snipbeam" do
-  version "0.1.0,8"
-  sha256 "5697656f6aed9d7f8b08e3d16b2ce61492be1cfb5616772b0c62120523762ca9"
+  version "0.1.0,9"
+  sha256 "2b7424844bd7610ed54327082e4d565f856e237b58d6bb5b56188204f174a874"
 
-  url "https://github.com/Issogr/SnipBeam/releases/download/update-295e107a6506d0e35a7bc0b154321e6485f5a157/SnipBeam-macos-arm64.zip"
+  url "https://github.com/Issogr/SnipBeam/releases/download/update-92806168dc1c1af726d5618e1e00e1f3ffbf69e3/SnipBeam-macos-arm64.zip"
   name "SnipBeam"
   desc "Share a selected screen region as a window"
   homepage "https://github.com/Issogr/SnipBeam"
